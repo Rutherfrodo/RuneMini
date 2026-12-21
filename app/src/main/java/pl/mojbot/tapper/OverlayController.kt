@@ -19,9 +19,11 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class OverlayController(private val service: AutoTapService) {
 
@@ -84,7 +86,11 @@ class OverlayController(private val service: AutoTapService) {
     }
 
     fun updateStatus(text: String, running: Boolean) {
-        statusLabel?.text = text
+        val isAlert = text.startsWith("ALERT") || text.startsWith("ALARM")
+        statusLabel?.apply {
+            this.text = text
+            setTextColor(if (isAlert) Color.rgb(255, 138, 128) else Color.WHITE)
+        }
         playStopBtn?.apply {
             this.text = if (running) "■" else "▶"
             background = roundedBg(if (running) Color.rgb(198, 40, 40) else Color.rgb(46, 125, 50), 8)
@@ -108,7 +114,7 @@ class OverlayController(private val service: AutoTapService) {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             dp(16),
-            dp(120)
+            dp(48)
         )
 
         val topRow = LinearLayout(service).apply {
@@ -184,11 +190,20 @@ class OverlayController(private val service: AutoTapService) {
             sampleConditionColor()
         }
 
+        val testTextBtn = smallButton("T", Color.rgb(173, 20, 87)) {
+            if (service.isRunning()) {
+                Toast.makeText(service, "Najpierw zatrzymaj makro.", Toast.LENGTH_SHORT).show()
+                return@smallButton
+            }
+            runTextTest()
+        }
+
         btnRow.addView(playStopBtn)
         btnRow.addView(editMarkersBtn)
         btnRow.addView(addMainBtn)
         btnRow.addView(addCondBtn)
         btnRow.addView(sampleBtn)
+        btnRow.addView(testTextBtn)
 
         root.addView(topRow)
         root.addView(btnRow)
@@ -229,6 +244,10 @@ class OverlayController(private val service: AutoTapService) {
     private fun rebuildMarkers() {
         removeMarkers()
         val macro = MacroStore.getActiveMacro(service)
+
+        if (macro.textAlert.enabled) {
+            addTextAlertMarker(macro)
+        }
 
         macro.mainSteps.forEachIndexed { index, step ->
             addTapMarker(
@@ -283,6 +302,70 @@ class OverlayController(private val service: AutoTapService) {
         }
 
         updateStatus("Edycja", false)
+    }
+
+    private fun addTextAlertMarker(macro: Macro) {
+        val alert = macro.textAlert
+        val (w, h) = getScreenSize()
+        val boxW = ((alert.rightRatio - alert.leftRatio) * w).roundToInt().coerceAtLeast(dp(60))
+        val boxH = ((alert.bottomRatio - alert.topRatio) * h).roundToInt().coerceAtLeast(dp(36))
+        val boxX = (alert.leftRatio * w).roundToInt()
+        val boxY = (alert.topRatio * h).roundToInt()
+
+        val container = FrameLayout(service).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(6).toFloat()
+                setColor(Color.argb(30, 229, 57, 53))
+                setStroke(dp(2), Color.rgb(229, 57, 53), dp(6).toFloat(), dp(4).toFloat())
+            }
+        }
+
+        val label = TextView(service).apply {
+            text = if (alert.keywords.isBlank()) "TXT (czerw.)" else "TXT: ${alert.keywords.take(18)}"
+            setTextColor(Color.WHITE)
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(4), dp(1), dp(4), dp(1))
+            background = roundedBg(Color.argb(190, 198, 40, 40), 4)
+        }
+        container.addView(
+            label,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START
+            ).apply { setMargins(dp(2), dp(2), 0, 0) }
+        )
+
+        val params = baseParams(boxW, boxH, boxX, boxY)
+        attachDragListener(
+            touchView = container,
+            rootView = container,
+            params = params,
+            onClick = {
+                val fresh = MacroStore.getActiveMacro(service)
+                showEditTextAlertDialog(fresh)
+            },
+            onMoved = {
+                val loc = IntArray(2)
+                container.getLocationOnScreen(loc)
+                val fresh = MacroStore.getActiveMacro(service)
+                val (sw, sh) = getScreenSize()
+                val widthRatio = (container.width.toFloat() / sw.toFloat()).coerceIn(0.05f, 1f)
+                val heightRatio = (container.height.toFloat() / sh.toFloat()).coerceIn(0.03f, 1f)
+                val newLeft = (loc[0].toFloat() / sw.toFloat()).coerceIn(0f, 1f - widthRatio)
+                val newTop = (loc[1].toFloat() / sh.toFloat()).coerceIn(0f, 1f - heightRatio)
+                fresh.textAlert.leftRatio = newLeft
+                fresh.textAlert.topRatio = newTop
+                fresh.textAlert.rightRatio = (newLeft + widthRatio).coerceAtMost(1f)
+                fresh.textAlert.bottomRatio = (newTop + heightRatio).coerceAtMost(1f)
+                MacroStore.saveSingleMacro(service, fresh)
+                updateStatus("TXT ${(newTop * 100).toInt()}–${((newTop + heightRatio) * 100).toInt()}%", false)
+            }
+        )
+
+        addMarkerView(container, params, boxX + boxW / 2f, boxY + boxH / 2f)
     }
 
     private fun addTapMarker(
@@ -484,6 +567,45 @@ class OverlayController(private val service: AutoTapService) {
         }, 180L)
     }
 
+    private fun runTextTest() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            Toast.makeText(service, "Wykrywanie tekstu wymaga Androida 11+.", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        controlBar?.visibility = View.INVISIBLE
+        markerViews.forEach { it.visibility = View.INVISIBLE }
+
+        handler.postDelayed({
+            service.testTextAlertNow { result, error ->
+                controlBar?.visibility = View.VISIBLE
+                markerViews.forEach { it.visibility = View.VISIBLE }
+
+                val msg = if (result != null) {
+                    val ocr = result.detectedText.ifBlank { "(brak odczytanego tekstu)" }
+                    val hit = if (result.triggered) "TAK (${result.matchedKeyword ?: "czerwony kolor"})" else "NIE"
+                    "Czerwone piksele: ${result.redPixelCount}\n\n" +
+                        "Odczytany tekst OCR:\n$ocr\n\n" +
+                        "Spełnia warunek: $hit"
+                } else {
+                    "Błąd testu: $error"
+                }
+
+                try {
+                    val dialog = AlertDialog.Builder(service, android.R.style.Theme_Material_Light_Dialog_Alert)
+                        .setTitle("Test wykrywania tekstu (TXT)")
+                        .setMessage(msg)
+                        .setPositiveButton("OK", null)
+                        .create()
+                    dialog.window?.setType(overlayType)
+                    dialog.show()
+                } catch (_: Exception) {
+                    Toast.makeText(service, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }, 180L)
+    }
+
     private fun showEditStepDialog(macro: Macro, step: TapStep, isCondition: Boolean) {
         val layout = LinearLayout(service).apply {
             orientation = LinearLayout.VERTICAL
@@ -510,28 +632,30 @@ class OverlayController(private val service: AutoTapService) {
             InputType.TYPE_CLASS_NUMBER
         )
 
-        val dialog = AlertDialog.Builder(service, android.R.style.Theme_Material_Light_Dialog_Alert)
-            .setTitle(if (isCondition) "Krok warunkowy (mana)" else "Krok główny")
-            .setView(layout)
-            .setPositiveButton("Zapisz") { _, _ ->
-                step.label = labelInput.text.toString().trim().ifBlank { step.label }
-                step.delayMs = delayInput.text.toString().toLongOrNull()?.coerceAtLeast(0L) ?: step.delayMs
-                step.jitterMs = jitterInput.text.toString().toLongOrNull()?.coerceAtLeast(0L) ?: step.jitterMs
-                step.durationMs = durationInput.text.toString().toLongOrNull()?.coerceIn(20L, 1000L) ?: step.durationMs
-                MacroStore.saveSingleMacro(service, macro)
-                if (markersVisible) rebuildMarkers()
-            }
-            .setNeutralButton("Usuń") { _, _ ->
-                val list = if (isCondition) macro.condition.steps else macro.mainSteps
-                list.removeAll { it.id == step.id }
-                MacroStore.saveSingleMacro(service, macro)
-                if (markersVisible) rebuildMarkers()
-            }
-            .setNegativeButton("Anuluj", null)
-            .create()
-
-        dialog.window?.setType(overlayType)
-        dialog.show()
+        try {
+            val dialog = AlertDialog.Builder(service, android.R.style.Theme_Material_Light_Dialog_Alert)
+                .setTitle(if (isCondition) "Krok warunkowy (mana)" else "Krok główny")
+                .setView(layout)
+                .setPositiveButton("Zapisz") { _, _ ->
+                    step.label = labelInput.text.toString().trim().ifBlank { step.label }
+                    step.delayMs = delayInput.text.toString().toLongOrNull()?.coerceAtLeast(0L) ?: step.delayMs
+                    step.jitterMs = jitterInput.text.toString().toLongOrNull()?.coerceAtLeast(0L) ?: step.jitterMs
+                    step.durationMs = durationInput.text.toString().toLongOrNull()?.coerceIn(20L, 1000L) ?: step.durationMs
+                    MacroStore.saveSingleMacro(service, macro)
+                    if (markersVisible) rebuildMarkers()
+                }
+                .setNeutralButton("Usuń") { _, _ ->
+                    val list = if (isCondition) macro.condition.steps else macro.mainSteps
+                    list.removeAll { it.id == step.id }
+                    MacroStore.saveSingleMacro(service, macro)
+                    if (markersVisible) rebuildMarkers()
+                }
+                .setNegativeButton("Anuluj", null)
+                .create()
+            dialog.window?.setType(overlayType)
+            dialog.show()
+        } catch (_: Exception) {
+        }
     }
 
     private fun showEditConditionDialog(macro: Macro) {
@@ -580,25 +704,122 @@ class OverlayController(private val service: AutoTapService) {
         }
         layout.addView(info)
 
-        val dialog = AlertDialog.Builder(service, android.R.style.Theme_Material_Light_Dialog_Alert)
-            .setTitle("Warunek koloru (◎)")
-            .setView(layout)
-            .setPositiveButton("Zapisz") { _, _ ->
-                cond.enabled = enabledCheck.isChecked
-                cond.waitForReset = resetCheck.isChecked
-                cond.tolerance = tolInput.text.toString().toIntOrNull()?.coerceIn(0, 255) ?: cond.tolerance
-                cond.checkIntervalMs = intervalInput.text.toString().toLongOrNull()?.coerceAtLeast(1000L)
-                    ?: cond.checkIntervalMs
-                cond.cooldownMs = cooldownInput.text.toString().toLongOrNull()?.coerceAtLeast(0L)
-                    ?: cond.cooldownMs
-                MacroStore.saveSingleMacro(service, macro)
-                if (markersVisible) rebuildMarkers()
-            }
-            .setNegativeButton("Anuluj", null)
-            .create()
+        try {
+            val dialog = AlertDialog.Builder(service, android.R.style.Theme_Material_Light_Dialog_Alert)
+                .setTitle("Warunek koloru (◎)")
+                .setView(layout)
+                .setPositiveButton("Zapisz") { _, _ ->
+                    cond.enabled = enabledCheck.isChecked
+                    cond.waitForReset = resetCheck.isChecked
+                    cond.tolerance = tolInput.text.toString().toIntOrNull()?.coerceIn(0, 255) ?: cond.tolerance
+                    cond.checkIntervalMs = intervalInput.text.toString().toLongOrNull()?.coerceAtLeast(1000L)
+                        ?: cond.checkIntervalMs
+                    cond.cooldownMs = cooldownInput.text.toString().toLongOrNull()?.coerceAtLeast(0L)
+                        ?: cond.cooldownMs
+                    MacroStore.saveSingleMacro(service, macro)
+                    if (markersVisible) rebuildMarkers()
+                }
+                .setNegativeButton("Anuluj", null)
+                .create()
+            dialog.window?.setType(overlayType)
+            dialog.show()
+        } catch (_: Exception) {
+        }
+    }
 
-        dialog.window?.setType(overlayType)
-        dialog.show()
+    private fun showEditTextAlertDialog(macro: Macro) {
+        val alert = macro.textAlert
+        val layout = LinearLayout(service).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+
+        val enabledCheck = CheckBox(service).apply {
+            text = "Włącz wykrywanie tekstu (Android 11+)"
+            isChecked = alert.enabled
+        }
+        val redOnlyCheck = CheckBox(service).apply {
+            text = "Szukaj tylko czerwonego tekstu"
+            isChecked = alert.redOnly
+        }
+        val matchAllCheck = CheckBox(service).apply {
+            text = "Wymagaj wszystkich słów (domyślnie: dowolne)"
+            isChecked = alert.matchAll
+        }
+        val stopCheck = CheckBox(service).apply {
+            text = "Zatrzymaj makro po wykryciu"
+            isChecked = alert.stopMacro
+        }
+        val alarmCheck = CheckBox(service).apply {
+            text = "Alarm dźwiękowy i wibracja"
+            isChecked = alert.alarmSound
+        }
+
+        layout.addView(enabledCheck)
+        layout.addView(redOnlyCheck)
+        layout.addView(matchAllCheck)
+        layout.addView(stopCheck)
+        layout.addView(alarmCheck)
+
+        val keywordsInput = labeledInput(
+            layout,
+            "Słowa kluczowe (po przecinku, puste = sam czerwony)",
+            alert.keywords,
+            InputType.TYPE_CLASS_TEXT
+        )
+        val minRedInput = labeledInput(
+            layout,
+            "Min. czerwonych pikseli w ramce",
+            alert.minRedPixels.toString(),
+            InputType.TYPE_CLASS_NUMBER
+        )
+        val intervalInput = labeledInput(
+            layout,
+            "Sprawdzaj co (ms, min. 1000)",
+            alert.checkIntervalMs.toString(),
+            InputType.TYPE_CLASS_NUMBER
+        )
+        val leftInput = labeledInput(layout, "Lewa krawędź (%)", (alert.leftRatio * 100).roundToInt().toString(), InputType.TYPE_CLASS_NUMBER)
+        val topInput = labeledInput(layout, "Górna krawędź (%)", (alert.topRatio * 100).roundToInt().toString(), InputType.TYPE_CLASS_NUMBER)
+        val rightInput = labeledInput(layout, "Prawa krawędź (%)", (alert.rightRatio * 100).roundToInt().toString(), InputType.TYPE_CLASS_NUMBER)
+        val bottomInput = labeledInput(layout, "Dolna krawędź (%)", (alert.bottomRatio * 100).roundToInt().toString(), InputType.TYPE_CLASS_NUMBER)
+
+        val scroll = ScrollView(service).apply { addView(layout) }
+        try {
+            val dialog = AlertDialog.Builder(service, android.R.style.Theme_Material_Light_Dialog_Alert)
+                .setTitle("Ramka wykrywania tekstu (TXT)")
+                .setView(scroll)
+                .setPositiveButton("Zapisz") { _, _ ->
+                    alert.enabled = enabledCheck.isChecked
+                    alert.redOnly = redOnlyCheck.isChecked
+                    alert.matchAll = matchAllCheck.isChecked
+                    alert.stopMacro = stopCheck.isChecked
+                    alert.alarmSound = alarmCheck.isChecked
+                    alert.keywords = keywordsInput.text.toString().trim()
+                    alert.minRedPixels = minRedInput.text.toString().toIntOrNull()?.coerceAtLeast(1) ?: alert.minRedPixels
+                    alert.checkIntervalMs = intervalInput.text.toString().toLongOrNull()?.coerceAtLeast(1000L) ?: alert.checkIntervalMs
+
+                    val newLeft = ((leftInput.text.toString().toFloatOrNull() ?: (alert.leftRatio * 100)) / 100f).coerceIn(0f, 0.90f)
+                    val newTop = ((topInput.text.toString().toFloatOrNull() ?: (alert.topRatio * 100)) / 100f).coerceIn(0f, 0.94f)
+                    val newRight = ((rightInput.text.toString().toFloatOrNull() ?: (alert.rightRatio * 100)) / 100f).coerceIn(newLeft + 0.05f, 1f)
+                    val newBottom = ((bottomInput.text.toString().toFloatOrNull() ?: (alert.bottomRatio * 100)) / 100f).coerceIn(newTop + 0.03f, 1f)
+                    alert.leftRatio = newLeft
+                    alert.topRatio = newTop
+                    alert.rightRatio = newRight
+                    alert.bottomRatio = newBottom
+
+                    MacroStore.saveSingleMacro(service, macro)
+                    if (markersVisible) rebuildMarkers()
+                }
+                .setNeutralButton("Testuj") { _, _ ->
+                    runTextTest()
+                }
+                .setNegativeButton("Anuluj", null)
+                .create()
+            dialog.window?.setType(overlayType)
+            dialog.show()
+        } catch (_: Exception) {
+        }
     }
 
     private fun attachDragListener(
@@ -699,9 +920,9 @@ class OverlayController(private val service: AutoTapService) {
             minWidth = 0
             minimumHeight = 0
             minHeight = 0
-            setPadding(dp(6), dp(2), dp(6), dp(2))
+            setPadding(dp(5), dp(2), dp(5), dp(2))
             background = roundedBg(color, 8)
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(34)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(34)).apply {
                 setMargins(dp(2), 0, dp(2), 0)
             }
             setOnClickListener { onClick() }
