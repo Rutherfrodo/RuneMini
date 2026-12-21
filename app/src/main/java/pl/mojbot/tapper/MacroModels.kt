@@ -29,12 +29,28 @@ data class ColorCondition(
     val steps: MutableList<TapStep> = mutableListOf()
 )
 
+data class TextAlertConfig(
+    var enabled: Boolean = false,
+    var leftRatio: Float = 0.14f,
+    var topRatio: Float = 0.47f,
+    var rightRatio: Float = 0.86f,
+    var bottomRatio: Float = 0.57f,
+    var redOnly: Boolean = true,
+    var minRedPixels: Int = 60,
+    var keywords: String = "anti-bot, rune check",
+    var matchAll: Boolean = false,
+    var checkIntervalMs: Long = 2500L,
+    var stopMacro: Boolean = true,
+    var alarmSound: Boolean = true
+)
+
 data class Macro(
     val id: String = UUID.randomUUID().toString(),
     var name: String = "Moje makro",
     var repeatCount: Int = 0, // 0 = bez końca
     val mainSteps: MutableList<TapStep> = mutableListOf(),
-    val condition: ColorCondition = ColorCondition()
+    val condition: ColorCondition = ColorCondition(),
+    val textAlert: TextAlertConfig = TextAlertConfig()
 )
 
 object ColorUtils {
@@ -156,7 +172,8 @@ object MacroStore {
                     TapStep(label = "Menu 1", x = 220f, y = 1800f, delayMs = 700L, jitterMs = 150L),
                     TapStep(label = "Menu 2", x = 540f, y = 1100f, delayMs = 800L, jitterMs = 150L)
                 )
-            )
+            ),
+            textAlert = TextAlertConfig()
         )
     }
 
@@ -178,12 +195,27 @@ object MacroStore {
             .put("waitForReset", macro.condition.waitForReset)
             .put("steps", condArr)
 
+        val alertObj = JSONObject()
+            .put("enabled", macro.textAlert.enabled)
+            .put("leftRatio", macro.textAlert.leftRatio.toDouble())
+            .put("topRatio", macro.textAlert.topRatio.toDouble())
+            .put("rightRatio", macro.textAlert.rightRatio.toDouble())
+            .put("bottomRatio", macro.textAlert.bottomRatio.toDouble())
+            .put("redOnly", macro.textAlert.redOnly)
+            .put("minRedPixels", macro.textAlert.minRedPixels)
+            .put("keywords", macro.textAlert.keywords)
+            .put("matchAll", macro.textAlert.matchAll)
+            .put("checkIntervalMs", macro.textAlert.checkIntervalMs)
+            .put("stopMacro", macro.textAlert.stopMacro)
+            .put("alarmSound", macro.textAlert.alarmSound)
+
         return JSONObject()
             .put("id", macro.id)
             .put("name", macro.name)
             .put("repeatCount", macro.repeatCount)
             .put("mainSteps", mainArr)
             .put("condition", condObj)
+            .put("textAlert", alertObj)
     }
 
     fun macroFromJson(obj: JSONObject, generateNewId: Boolean = false): Macro {
@@ -212,6 +244,27 @@ object MacroStore {
             steps = condSteps
         )
 
+        val alertObj = obj.optJSONObject("textAlert") ?: JSONObject()
+        val left = alertObj.optDouble("leftRatio", 0.14).toFloat().coerceIn(0f, 0.90f)
+        val top = alertObj.optDouble("topRatio", 0.47).toFloat().coerceIn(0f, 0.94f)
+        val right = alertObj.optDouble("rightRatio", 0.86).toFloat().coerceIn(left + 0.05f, 1f)
+        val bottom = alertObj.optDouble("bottomRatio", 0.57).toFloat().coerceIn(top + 0.03f, 1f)
+
+        val textAlert = TextAlertConfig(
+            enabled = alertObj.optBoolean("enabled", false),
+            leftRatio = left,
+            topRatio = top,
+            rightRatio = right,
+            bottomRatio = bottom,
+            redOnly = alertObj.optBoolean("redOnly", true),
+            minRedPixels = alertObj.optInt("minRedPixels", 60).coerceAtLeast(1),
+            keywords = alertObj.optString("keywords", "anti-bot, rune check"),
+            matchAll = alertObj.optBoolean("matchAll", false),
+            checkIntervalMs = alertObj.optLong("checkIntervalMs", 2500L).coerceAtLeast(1000L),
+            stopMacro = alertObj.optBoolean("stopMacro", true),
+            alarmSound = alertObj.optBoolean("alarmSound", true)
+        )
+
         val id = if (generateNewId) {
             UUID.randomUUID().toString()
         } else {
@@ -223,7 +276,8 @@ object MacroStore {
             name = obj.optString("name", "Moje makro").ifBlank { "Moje makro" },
             repeatCount = obj.optInt("repeatCount", 0).coerceAtLeast(0),
             mainSteps = mainSteps,
-            condition = cond
+            condition = cond,
+            textAlert = textAlert
         )
     }
 
