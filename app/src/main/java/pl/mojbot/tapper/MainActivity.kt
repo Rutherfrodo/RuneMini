@@ -27,6 +27,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
 
@@ -309,8 +310,42 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(8) })
-
         rootContainer.addView(condCard)
+
+        // Karta 5: Wykrywanie czerwonego tekstu / słów (OCR)
+        val alert = activeMacro.textAlert
+        val alertCard = makeCard()
+        alertCard.addView(sectionHeader("Wykrywanie czerwonego tekstu / słów (OCR)"))
+
+        val alertToggle = CheckBox(this).apply {
+            text = "Włącz wykrywanie komunikatu$androidNote"
+            isChecked = alert.enabled
+            setOnCheckedChangeListener { _, isChecked ->
+                alert.enabled = isChecked
+                MacroStore.saveSingleMacro(this@MainActivity, activeMacro)
+                AutoTapService.instance?.refreshOverlayIfVisible()
+                refreshUi()
+            }
+        }
+        alertCard.addView(alertToggle)
+
+        val kwText = if (alert.keywords.isBlank()) "(dowolny czerwony tekst)" else alert.keywords
+        val alertInfo = TextView(this).apply {
+            text = "Obszar X: ${(alert.leftRatio * 100).roundToInt()}–${(alert.rightRatio * 100).roundToInt()}% | " +
+                "Y: ${(alert.topRatio * 100).roundToInt()}–${(alert.bottomRatio * 100).roundToInt()}%\n" +
+                "Słowa: $kwText | min. czerw. px: ${alert.minRedPixels} | co ${alert.checkIntervalMs} ms\n" +
+                "Po wykryciu: ${if (alert.stopMacro) "STOP makra" else "nie przerywaj"} + " +
+                if (alert.alarmSound) "alarm/wibracja" else "bez dźwięku"
+            textSize = 12f
+            setTextColor(Color.rgb(60, 70, 80))
+            setPadding(0, dp(2), 0, dp(8))
+        }
+        alertCard.addView(alertInfo)
+
+        alertCard.addView(actionButton("Ustawienia wykrywania tekstu", Color.rgb(173, 20, 87)) {
+            showEditTextAlertDialog(activeMacro)
+        })
+        rootContainer.addView(alertCard)
     }
 
     private fun showMacroSettingsDialog(macro: Macro) {
@@ -479,6 +514,87 @@ class MainActivity : Activity() {
                 cond.checkIntervalMs = intervalInput.text.toString().toLongOrNull()?.coerceAtLeast(1000L) ?: cond.checkIntervalMs
                 cond.cooldownMs = cdInput.text.toString().toLongOrNull()?.coerceAtLeast(0L) ?: cond.cooldownMs
                 cond.waitForReset = resetCheck.isChecked
+                MacroStore.saveSingleMacro(this, macro)
+                AutoTapService.instance?.refreshOverlayIfVisible()
+                refreshUi()
+            }
+            .setNegativeButton("Anuluj", null)
+            .show()
+    }
+
+    private fun showEditTextAlertDialog(macro: Macro) {
+        val alert = macro.textAlert
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+
+        val redOnlyCheck = CheckBox(this).apply {
+            text = "Szukaj tylko czerwonego tekstu"
+            isChecked = alert.redOnly
+        }
+        val matchAllCheck = CheckBox(this).apply {
+            text = "Wymagaj wszystkich słów (domyślnie: dowolne)"
+            isChecked = alert.matchAll
+        }
+        val stopCheck = CheckBox(this).apply {
+            text = "Zatrzymaj makro po wykryciu"
+            isChecked = alert.stopMacro
+        }
+        val alarmCheck = CheckBox(this).apply {
+            text = "Alarm dźwiękowy i wibracja"
+            isChecked = alert.alarmSound
+        }
+        layout.addView(redOnlyCheck)
+        layout.addView(matchAllCheck)
+        layout.addView(stopCheck)
+        layout.addView(alarmCheck)
+
+        val kwInput = labeledInput(
+            layout,
+            "Słowa kluczowe (po przecinku, puste = sam czerwony)",
+            alert.keywords,
+            InputType.TYPE_CLASS_TEXT
+        )
+        val minRedInput = labeledInput(
+            layout,
+            "Min. czerwonych pikseli w ramce",
+            alert.minRedPixels.toString(),
+            InputType.TYPE_CLASS_NUMBER
+        )
+        val intervalInput = labeledInput(
+            layout,
+            "Sprawdzaj co (ms, min. 1000)",
+            alert.checkIntervalMs.toString(),
+            InputType.TYPE_CLASS_NUMBER
+        )
+        val leftInput = labeledInput(layout, "Lewa krawędź (%)", (alert.leftRatio * 100).roundToInt().toString(), InputType.TYPE_CLASS_NUMBER)
+        val topInput = labeledInput(layout, "Górna krawędź (%)", (alert.topRatio * 100).roundToInt().toString(), InputType.TYPE_CLASS_NUMBER)
+        val rightInput = labeledInput(layout, "Prawa krawędź (%)", (alert.rightRatio * 100).roundToInt().toString(), InputType.TYPE_CLASS_NUMBER)
+        val bottomInput = labeledInput(layout, "Dolna krawędź (%)", (alert.bottomRatio * 100).roundToInt().toString(), InputType.TYPE_CLASS_NUMBER)
+
+        val scroll = ScrollView(this).apply { addView(layout) }
+        AlertDialog.Builder(this)
+            .setTitle("Ustawienia wykrywania tekstu")
+            .setView(scroll)
+            .setPositiveButton("Zapisz") { _, _ ->
+                alert.redOnly = redOnlyCheck.isChecked
+                alert.matchAll = matchAllCheck.isChecked
+                alert.stopMacro = stopCheck.isChecked
+                alert.alarmSound = alarmCheck.isChecked
+                alert.keywords = kwInput.text.toString().trim()
+                alert.minRedPixels = minRedInput.text.toString().toIntOrNull()?.coerceAtLeast(1) ?: alert.minRedPixels
+                alert.checkIntervalMs = intervalInput.text.toString().toLongOrNull()?.coerceAtLeast(1000L) ?: alert.checkIntervalMs
+
+                val newLeft = ((leftInput.text.toString().toFloatOrNull() ?: (alert.leftRatio * 100)) / 100f).coerceIn(0f, 0.90f)
+                val newTop = ((topInput.text.toString().toFloatOrNull() ?: (alert.topRatio * 100)) / 100f).coerceIn(0f, 0.94f)
+                val newRight = ((rightInput.text.toString().toFloatOrNull() ?: (alert.rightRatio * 100)) / 100f).coerceIn(newLeft + 0.05f, 1f)
+                val newBottom = ((bottomInput.text.toString().toFloatOrNull() ?: (alert.bottomRatio * 100)) / 100f).coerceIn(newTop + 0.03f, 1f)
+                alert.leftRatio = newLeft
+                alert.topRatio = newTop
+                alert.rightRatio = newRight
+                alert.bottomRatio = newBottom
+
                 MacroStore.saveSingleMacro(this, macro)
                 AutoTapService.instance?.refreshOverlayIfVisible()
                 refreshUi()
