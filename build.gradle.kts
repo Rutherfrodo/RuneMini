@@ -1,30 +1,4 @@
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-}
-
-android {
-    namespace = "pl.mojbot.tapper"
-    compileSdk = 34
-
-    defaultConfig {
-        applicationId = "pl.mojbot.tapper"
-        minSdk = 24
-        targetSdk = 34
-        versionCode = 3
-        versionName = "4.0"
-    }
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-}
-
-dependencies {
-    implementation("com.google.mlkit:text-recognition:16.0.0")
+    id("com.android.application") version "8.5.0" apply false
+    id("org.jetbrains.kotlin.android") version "1.9.24" apply false
 }
